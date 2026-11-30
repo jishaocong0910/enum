@@ -16,19 +16,10 @@ package enum
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"unsafe"
 )
-
-type enumValue interface {
-	enumValue()
-	id() string
-	name() string
-}
-
-type enumType[V enumValue] interface {
-	enumValue(V)
-}
 
 // Val is the base type embedded in each enum value.
 // NewType initializes its name and ID from the declaring field.
@@ -103,32 +94,30 @@ func (t Typ[V]) enumValue(V) {}
 
 // Values returns the declared enum values in declaration order, excluding UNDEFINED.
 func (t Typ[V]) Values() []V {
-	return t.values
+	return slices.Clone(t.values)
 }
 
 // Names returns the declared enum value names in declaration order.
 func (t Typ[V]) Names() []string {
-	return t.names
+	return slices.Clone(t.names)
 }
 
 // OfName returns the enum value with the given name, or the zero value of V if absent.
-// Name matching is case-sensitive.
-func (t Typ[V]) OfName(name string) V {
-	var value V
-	if v, ok := t.nameMap[name]; ok {
-		value = v
+func (t Typ[V]) OfName(name string) (v V) {
+	if value, ok := t.nameMap[name]; ok {
+		v = value
 	}
-	return value
+	return
 }
 
-// OfNameIgnoreCase returns the enum value with the given name, ignoring case,
-// or the zero value of V if absent.
-func (t Typ[V]) OfNameIgnoreCase(name string) V {
-	var value V
-	if v, ok := t.nameIgnoreCaseMap[strings.ToLower(name)]; ok {
-		value = v
+// OfNameIgnoreCase returns the enum value with the given name, or the zero value of V if absent.
+// It matches names after converting them to lowercase. If multiple names match,
+// it returns the first enum value in declaration order.
+func (t Typ[V]) OfNameIgnoreCase(name string) (v V) {
+	if value, ok := t.nameIgnoreCaseMap[strings.ToLower(name)]; ok {
+		v = value
 	}
-	return value
+	return
 }
 
 // NewType initializes and returns an enum type, assigning names and IDs to its values.
@@ -136,56 +125,66 @@ func (t Typ[V]) OfNameIgnoreCase(name string) V {
 // Fields of type V declare enum values and may be exported or unexported.
 // Custom fields on those values are preserved.
 func NewType[T enumType[V], V enumValue](t T) T {
-	tType := reflect.TypeFor[T]()
 	tValue := reflect.ValueOf(&t).Elem()
-	vType := reflect.TypeFor[V]()
-	vTypeName := vType.PkgPath() + "." + vType.Name()
-	values := _buildValues[V](tType, tValue, vType, vTypeName)
-	return _buildType[T](tValue, values)
+	values := initEmbedVals[V](tValue)
+	initEmbedTyp(tValue, values)
+	return tValue.Interface().(T)
 }
 
-func _buildValues[V enumValue](tType reflect.Type, tValue reflect.Value, vType reflect.Type, vTypeName string) []V {
+type enumValue interface {
+	enumValue()
+	id() string
+	name() string
+}
+
+type enumType[V enumValue] interface {
+	enumValue(V)
+}
+
+func initEmbedVals[V enumValue](tValue reflect.Value) []V {
+	tType := tValue.Type()
+	vType := reflect.TypeFor[V]()
+	vTypeName := vType.PkgPath() + "." + vType.Name()
 	values := make([]V, 0, tValue.NumField()-1)
 	for i := 0; i < tValue.NumField(); i++ {
-		if v, ok := _buildValue[V](tType.Field(i), tValue.Field(i), vType, vTypeName); ok {
-			values = append(values, v)
+		field := tType.Field(i)
+		if !field.Type.AssignableTo(vType) {
+			continue
 		}
+
+		fieldValue := tValue.Field(i)
+		embedVal := fieldValue.FieldByName("Val")
+		val := Val{ID: vTypeName + "." + field.Name, Name: field.Name}
+
+		var v V
+		if field.IsExported() {
+			embedVal.Set(reflect.ValueOf(val))
+			v = fieldValue.Interface().(V)
+		} else {
+			reflect.NewAt(embedVal.Type(), unsafe.Pointer(embedVal.UnsafeAddr())).Elem().Set(reflect.ValueOf(val))
+			v = *(*V)(unsafe.Pointer(fieldValue.UnsafeAddr()))
+		}
+		values = append(values, v)
 	}
 	return values
 }
 
-func _buildValue[V enumValue](field reflect.StructField, fieldValue reflect.Value, vType reflect.Type, vTypeName string) (v V, ok bool) {
-	if !field.Type.AssignableTo(vType) {
-		return
-	}
-	if field.IsExported() {
-		fieldValue.FieldByName("Val").Set(reflect.ValueOf(Val{ID: vTypeName + "." + field.Name, Name: field.Name}))
-		v = fieldValue.Interface().(V)
-	} else {
-		*(*Val)(unsafe.Pointer(fieldValue.FieldByName("Val").UnsafeAddr())) = Val{ID: vTypeName + "." + field.Name, Name: field.Name}
-		v = *(*V)(unsafe.Pointer(fieldValue.UnsafeAddr()))
-	}
-	return v, true
-}
-
-func _buildType[T enumType[V], V enumValue](etValue reflect.Value, values []V) T {
+func initEmbedTyp[V enumValue](tValue reflect.Value, values []V) {
 	names := make([]string, 0, len(values))
 	nameMap := make(map[string]V, len(values))
 	nameIgnoreCaseMap := make(map[string]V, len(values))
 	for _, v := range values {
-		name := v.name()
-		names = append(names, name)
-		nameMap[name] = v
-		nameIgnoreCase := strings.ToLower(v.name())
-		if _, ok := nameIgnoreCaseMap[nameIgnoreCase]; !ok {
-			nameIgnoreCaseMap[nameIgnoreCase] = v
+		names = append(names, v.name())
+		nameMap[v.name()] = v
+		lowerName := strings.ToLower(v.name())
+		if _, ok := nameIgnoreCaseMap[lowerName]; !ok {
+			nameIgnoreCaseMap[lowerName] = v
 		}
 	}
-	*(*Typ[V])(unsafe.Pointer(etValue.FieldByName("Typ").UnsafeAddr())) = Typ[V]{
+	tValue.FieldByName("Typ").Set(reflect.ValueOf(Typ[V]{
 		values:            values,
 		names:             names,
 		nameMap:           nameMap,
 		nameIgnoreCaseMap: nameIgnoreCaseMap,
-	}
-	return etValue.Interface().(T)
+	}))
 }

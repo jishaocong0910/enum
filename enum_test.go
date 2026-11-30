@@ -26,32 +26,28 @@ type Animal struct {
 	Code int
 }
 
-type _Animal struct {
+var Animal_ = enum.NewType(struct {
 	enum.Typ[Animal]
 	cat,
 	DOG,
 	bird Animal
-}
-
-var Animal_ = enum.NewType(_Animal{})
+}{})
 
 type Animal2 struct {
 	enum.Val
 }
 
-type _Animal2 struct {
+var Animal2_ = enum.NewType(struct {
 	enum.Typ[Animal2]
 	cat,
 	DOG Animal2
-}
-
-var Animal2_ = enum.NewType(_Animal2{})
+}{})
 
 func TestEnum(t *testing.T) {
-
 	r := require.New(t)
 	r.True(Animal{}.Is(Animal{}))
 	r.True(Animal_.UNDEFINED.Is(Animal{}))
+	r.Equal([]string{"cat", "DOG", "bird"}, Animal_.Names())
 	r.Equal("cat", Animal_.cat.Name)
 	r.NotEqual("Cat", Animal_.cat.Name)
 	r.False(Animal_.cat.Is((*Animal)(nil)))
@@ -76,11 +72,6 @@ func TestEnum(t *testing.T) {
 	r.True(Animal_.OfNameIgnoreCase("BIRD").IsPresent())
 	r.False(Animal_.OfNameIgnoreCase("BIRD").IsUndefined())
 	r.True(Animal_.UNDEFINED.Is(Animal_.UNDEFINED))
-	r.Equal([]string{"cat", "DOG", "bird"}, Animal_.Names())
-
-	values := Animal_.Values()
-	r.Len(values, 3)
-
-	a := Animal{}
-	r.Equal("<undefined>", a.String())
+	r.Len(Animal_.Values(), 3)
+	r.Equal("<undefined>", Animal{}.String())
 }
